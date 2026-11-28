@@ -122,7 +122,7 @@ export function scoreEndpoint(endpoint) {
   if (types.includes("image") || types.includes("gallery")) score += 40;
   if (types.includes("audio")) score += 12;
   if (/^(infer|generate|predict|process)$/i.test(endpoint.apiName)) score += 30;
-  else if (/generat|infer|predict|txt2|text_to|image_to|i2v|t2v/\bRUN\b/i.test(endpoint.apiName)) score += 16;
+  else if (/generat|infer|predict|txt2|text_to|image_to|i2v|t2v|\brun\b/i.test(endpoint.apiName)) score += 16;
   if (endpoint.fields.some((field) => !field.hidden && ["textarea", "image", "text"].includes(field.type))) score += 6;
   return score;
 }
