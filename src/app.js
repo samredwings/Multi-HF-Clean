@@ -5,7 +5,7 @@ import {
 } from "./lib/protocol.js";
 import {
   clampConcurrency, emptyWorkspace, exportWorkspace, makeSpace, recoverRunningJobs,
-  sanitizeWorkspace, serializeWorkspace, STORAGE_KEY, upsertSpace, WORKSPACE_VERSION,
+  sanitizeWorkspace, workspaceStoragePayload, STORAGE_KEY, upsertSpace, WORKSPACE_VERSION,
 } from "./lib/state.js";
 import {
   BLOCK_REASON, createRunner, describeLane, LANE, laneFor, nextLaneState, planDispatch,
@@ -13,7 +13,7 @@ import {
 import { escapeHtml, safeId, timeAgo, fmtDate, waitForHubRequest, waitForSpaceConfigProbe } from "./lib/util.js";
 import { retryDelay, FAILURE } from "./lib/protocol.js";
 import { createAndroidBridgeClient } from "./lib/android-bridge.js";
-import { eligibleJobsForDispatch, earliestPendingRetry, dispatchStaggered } from "./lib/scheduler.js";
+import { eligibleJobsForDispatch, earliestPendingRetry, dispatchStaggered, retryAfterFromSpaces } from "./lib/scheduler.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -38,8 +38,8 @@ let currentTab = "queue";
 let queueRunning = false;
 let queuePaused = false;
 let schedulerPromise = null;
-const spaceRetryAfter = new Map();
 let appState = loadState();
+const spaceRetryAfter = retryAfterFromSpaces(appState.spaces);
 const runner = createRunner();
 
 function loadState() {
@@ -79,7 +79,7 @@ function loadState() {
 
 function saveState() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeWorkspace(appState)));
+    localStorage.setItem(STORAGE_KEY, workspaceStoragePayload(appState));
   } catch (error) {
     showNotice(`Browser storage is full. Export your workspace and remove old results. ${error.message}`, "error");
   }
@@ -939,6 +939,7 @@ async function runOne(job) {
   if (result.ok) {
     job.status = "done"; job.result = result.results ?? []; job.error = ""; job.finishedAt = Date.now(); job.progress = 1; job.attempts = 0; job.updatedAt = Date.now();
     spaceRetryAfter.delete(space.id);
+    delete space.retryAfterAt;
     clearSpaceBlock(space); healthCache.set(space.id, { at: Date.now(), ready: true, result: { ready: true } });
     ping(`Completed: ${job.name}`);
   } else {
@@ -967,7 +968,8 @@ async function runOne(job) {
       job.status = "ready";
       const delay = retryDelay(FAILURE.transient, { attempts: job.attempts - 1 }) ?? 2_000;
       job.error += ` — retrying in ${Math.ceil(delay / 1000)}s (${job.attempts}/3).`;
-      spaceRetryAfter.set(space.id, Date.now() + delay);
+      space.retryAfterAt = Date.now() + delay;
+      spaceRetryAfter.set(space.id, space.retryAfterAt);
     } else {
       job.status = "failed";
     }
@@ -1084,7 +1086,7 @@ function importWorkspace(data) {
   const count = next.spaces.length;
   if (!confirm(`Replace this workspace with ${count} Space(s), ${next.jobs.length} job(s), and ${next.profiles.length} profile(s)? All imported Spaces need a fresh probe. Tokens and file uploads are never imported.`)) return;
   appState = next;
-  accountTokens.clear(); jobFiles.clear(); healthCache.clear();
+  accountTokens.clear(); jobFiles.clear(); healthCache.clear(); spaceRetryAfter.clear();
   saveState(); currentTab = "spaces"; render(); ping("Workspace imported. Probe each Space and reconnect any account before running.");
 }
 

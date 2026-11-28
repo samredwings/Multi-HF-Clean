@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   exportWorkspace, makeSpace, persistableResult, recoverRunningJobs, sanitizeWorkspace,
-  serializeWorkspace, emptyWorkspace,
+  serializeWorkspace, emptyWorkspace, workspaceStoragePayload, MAX_WORKSPACE_STORAGE_CHARS,
 } from "../src/lib/state.js";
 import { spaceRecord } from "./fixtures.js";
 
@@ -86,3 +86,21 @@ test("makeSpace refuses a host that is not a Space host", () => {
   assert.equal(space.private, false);
 });
 
+test("retry deadlines persist locally but are discarded at the workspace import boundary", () => {
+  const state = {
+    ...emptyWorkspace(),
+    spaces: [{ ...spaceRecord(), retryAfterAt: 5_000 }],
+  };
+  const persisted = serializeWorkspace(state);
+  assert.equal(persisted.spaces[0].retryAfterAt, 5_000);
+  const imported = sanitizeWorkspace(persisted);
+  assert.equal("retryAfterAt" in imported.spaces[0], false);
+});
+
+test("workspace storage payload rejects data beyond the localStorage safety budget", () => {
+  const state = {
+    ...emptyWorkspace(),
+    profiles: [{ id: "large", name: "Large", spaceId: "owner/space", values: { c1: "x".repeat(MAX_WORKSPACE_STORAGE_CHARS + 1) } }],
+  };
+  assert.throws(() => workspaceStoragePayload(state), /workspace is too large/i);
+});

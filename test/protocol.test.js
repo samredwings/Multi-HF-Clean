@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  classifyFailure, configUrlCandidates, deriveProtocol, FAILURE, isRetryable,
+  classifyFailure, configUrlCandidates, deriveProtocol, FAILURE, isRetryable, scoreEndpoint,
   coerceChoiceValue, defaultValueFor, normalizeOutputs, parseSpaceConfig, readGradioStream, retryDelay, taskFromEndpoints,
 } from "../src/lib/protocol.js";
 import {
@@ -170,3 +170,8 @@ test("SSE reader accepts a process_completed frame with the output nested", asyn
   assert.deepEqual(data, ["https://x.test/a.png"]);
 });
 
+test("endpoint ranking does not treat run_benchmark as a generation endpoint", () => {
+  const emptyEndpoint = (apiName) => ({ apiName, outputs: [], fields: [] });
+  assert.equal(scoreEndpoint(emptyEndpoint("run_benchmark")), 0);
+  assert.equal(scoreEndpoint(emptyEndpoint("run")), 16);
+});

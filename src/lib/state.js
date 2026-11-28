@@ -14,6 +14,7 @@ import { clampText, isFiniteNumber, isRecord, isSafeMediaUrl, safeId, stripEmoji
 export const WORKSPACE_VERSION = 2;
 export const STORAGE_KEY = "multi-hf.workspace.v2";
 export const MAX_INLINE_STORED = 32_000;
+export const MAX_WORKSPACE_STORAGE_CHARS = 2_000_000;
 
 export const JOB_STATUSES = new Set(["ready", "running", "done", "failed", "paused"]);
 export const RESULT_KINDS = new Set(["image", "video", "audio", "file", "text"]);
@@ -325,3 +326,11 @@ export function exportWorkspace(state) {
   };
 }
 
+/** Build a bounded localStorage payload before asking the browser to persist it. */
+export function workspaceStoragePayload(state) {
+  const payload = JSON.stringify(serializeWorkspace(state));
+  if (payload.length > MAX_WORKSPACE_STORAGE_CHARS) {
+    throw new Error(`Workspace is too large to save locally (${payload.length.toLocaleString()} characters; limit ${MAX_WORKSPACE_STORAGE_CHARS.toLocaleString()}). Export the workspace and remove old results.`);
+  }
+  return payload;
+}

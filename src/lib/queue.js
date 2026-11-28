@@ -139,12 +139,12 @@ export function buildCallPlan({ space, endpoint, values, protocol, token, privat
   const host = space.host;
   const data = [];
   const fileFields = [];
-  for (const field of endpoint.fields) {
+  for (const field of endpoint.fields ?? []) {
     if (field.hidden) {
       data.push(field.passthrough ?? field.defaultValue ?? null);
       continue;
     }
-    const value = values[field.key];
+    const value = values?.[field.key];
     if (["image", "video", "audio", "file"].includes(field.type)) {
       fileFields.push({ key: field.key, type: field.type });
       data.push(value && typeof value === "object" ? value : null);

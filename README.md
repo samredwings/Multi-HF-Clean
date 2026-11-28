@@ -152,3 +152,10 @@ The Android shell keeps the latest uncaught crash report in the app's private st
 - `Escape`: close an open dialog.
 
 Use the theme button in the header to switch between dark and light themes. The selection is saved in local storage.
+
+## Browser and Android hardening
+
+- The app shell applies a Content Security Policy: scripts are same-origin only, objects and frames are disabled, and network connections are limited to the Hugging Face Hub and Hugging Face Spaces. HTTPS media and local `data:`/`blob:` previews remain available.
+- Local workspace persistence is capped at 2,000,000 UTF-16 code units before writing to `localStorage`, leaving headroom below typical browser storage quotas.
+- Transient per-Space retry deadlines survive a reload in the local workspace. Workspace imports discard retry deadlines and other runtime authority/state.
+- Android file bridge calls return a visible timeout failure after 150 seconds if the native side does not answer; late callbacks are ignored.

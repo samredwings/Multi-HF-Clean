@@ -262,3 +262,16 @@ test("an unknown endpoint fails as protocol drift, not as a phantom retry", asyn
   assert.equal(outcome.kind, FAILURE.protocol);
 });
 
+test("call plan tolerates a missing fields array in a corrupted stored endpoint", () => {
+  const space = spaceRecord();
+  const plan = buildCallPlan({
+    space,
+    endpoint: { apiName: "generate" },
+    values: {},
+    protocol: space.protocol,
+    token: null,
+    privateSpace: false,
+  });
+  assert.deepEqual(plan.data, []);
+  assert.deepEqual(plan.fileFields, []);
+});

@@ -4,6 +4,7 @@ import {
   dispatchStaggered,
   earliestPendingRetry,
   eligibleJobsForDispatch,
+  retryAfterFromSpaces,
 } from "../src/lib/scheduler.js";
 
 test("a retry deadline excludes only ready jobs for its own Space", () => {
@@ -68,4 +69,15 @@ test("dispatch does not start jobs after the queue is paused during a stagger", 
     },
   );
   assert.deepEqual(starts, ["a"]);
+});
+
+test("retry deadlines survive reload for active Spaces and expired deadlines are ignored", () => {
+  const restored = retryAfterFromSpaces([
+    { id: "A", retryAfterAt: 5_000 },
+    { id: "B", retryAfterAt: 900 },
+    { id: "C", retryAfterAt: "6_000" },
+    { id: "D", retryAfterAt: 7_000 },
+    { id: "", retryAfterAt: 8_000 },
+  ], 1_000);
+  assert.deepEqual([...restored.entries()], [["A", 5_000], ["D", 7_000]]);
 });

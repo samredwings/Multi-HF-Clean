@@ -115,14 +115,14 @@ function isExampleLoader(apiName) {
   return /^load_example(?:_(?:input|output))?(?:_\d+)?$/i.test(apiName);
 }
 
-function scoreEndpoint(endpoint) {
+export function scoreEndpoint(endpoint) {
   const types = endpoint.outputs.map((output) => output.type);
   let score = 0;
   if (types.includes("video")) score += 50;
   if (types.includes("image") || types.includes("gallery")) score += 40;
   if (types.includes("audio")) score += 12;
   if (/^(infer|generate|predict|process)$/i.test(endpoint.apiName)) score += 30;
-  else if (/generat|infer|predict|txt2|text_to|image_to|i2v|t2v|run/i.test(endpoint.apiName)) score += 16;
+  else if (/generat|infer|predict|txt2|text_to|image_to|i2v|t2v/\bRUN\b/i.test(endpoint.apiName)) score += 16;
   if (endpoint.fields.some((field) => !field.hidden && ["textarea", "image", "text"].includes(field.type))) score += 6;
   return score;
 }
