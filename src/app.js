@@ -981,6 +981,7 @@ async function runOne(job) {
 
 function startQueue() {
   if (queuePaused) queuePaused = false;
+  if (schedulerPromise) return schedulerPromise;
   if (queueRunning) { scheduleQueue(); return schedulerPromise; }
   queueRunning = true;
   schedulerPromise = schedulerLoop().finally(() => {
