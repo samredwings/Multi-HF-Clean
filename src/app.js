@@ -662,7 +662,7 @@ function fieldMarkup(field, value) {
   } else if (["select", "radio"].includes(field.type)) {
     const current = value ?? field.defaultValue;
     const choices = (field.choices ?? [])
-      .map((choice) => `<option value="${escapeHtml(choice.value)}" ${String(current ?? "") === choice.value ? "selected" : ""}>${escapeHtml(choice.label)}</option>`)
+      .map((choice) => `<option value="${escapeHtml(choice.value)}" ${String(current ?? "") === String(choice.value) ? "selected" : ""}>${escapeHtml(choice.label)}</option>`)
       .join("");
     input = `<select ${common}>${choices || `<option value="">No choices detected</option>`}</select>`;
   } else if (field.type === "slider") {
