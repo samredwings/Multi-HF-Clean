@@ -670,12 +670,16 @@ function fieldMarkup(field, value) {
     input = `<input ${common} type="range" min="${escapeHtml(field.min ?? 0)}" max="${escapeHtml(field.max ?? 100)}" step="${escapeHtml(field.step ?? 1)}" value="${escapeHtml(current)}"><output data-output-for="${escapeHtml(id)}">${escapeHtml(current)}</output>`;
   } else if (field.type === "number") {
     input = `<input ${common} type="number" ${field.min != null ? `min="${escapeHtml(field.min)}"` : ""} ${field.max != null ? `max="${escapeHtml(field.max)}"` : ""} step="${escapeHtml(field.step ?? "any")}" value="${escapeHtml(value ?? field.defaultValue ?? "")}">`;
-  } else if (["image", "video", "audio", "file"].includes(field.type)) {
-    const accept = field.type === "image" ? "image/*"
+  } else if (["image", "video", "audio", "file", "gallery"].includes(field.type)) {
+    const accept = field.type === "image" || field.type === "gallery" ? "image/*"
       : field.type === "video" ? "video/*"
         : field.type === "audio" ? "audio/*"
           : "image/*,video/*,audio/*,application/octet-stream";
-    input = `<input ${common} type="file" accept="${accept}"><small>The file stays in this tab and is uploaded to this Space when the job runs.</small>`;
+    const multiple = field.type === "gallery" ? "multiple" : "";
+    const detail = field.type === "gallery" ? "Select one or more images; they are uploaded as a Gradio gallery when the job runs."
+      : "The file stays in this tab and is uploaded to this Space when the job runs.";
+    input = `<input ${common} type="file" accept="${accept}" ${multiple}><small>${detail}</small>`;
+
   } else {
     input = `<input ${common} type="text" value="${escapeHtml(value ?? field.defaultValue ?? "")}" placeholder="${escapeHtml(field.placeholder || "")}">`;
   }
@@ -695,6 +699,10 @@ function collectValues(form, endpoint, fileMap) {
     if (field.type === "checkboxgroup") {
       values[field.key] = inputs.filter((item) => item.checked)
         .map((item) => coerceChoiceValue(field.choices, item.value));
+    } else if (field.type === "gallery") {
+      const files = [...(input.files ?? [])];
+      if (files.length) fileMap.set(field.key, files);
+      values[field.key] = files.map((file) => file.name);
     } else if (["image", "video", "audio", "file"].includes(field.type)) {
       const file = input.files?.[0];
       if (file) fileMap.set(field.key, file);

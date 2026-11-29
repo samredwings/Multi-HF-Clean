@@ -9,7 +9,7 @@ import { clampText, isRecord, isSafeMediaUrl, stripEmoji } from "./util.js";
 
 const LAYOUT_TYPES = new Set([
   "state", "browserstate", "button", "markdown", "html", "label", "dataset", "form",
-  "column", "row", "group", "accordion", "tabs", "tabitem", "highlightedtext", "gallery",
+  "column", "row", "group", "accordion", "tabs", "tabitem", "highlightedtext",
 ]);
 
 // Some Spaces return a generated image as a Gradio HTML component
@@ -62,6 +62,8 @@ export function typeFor(rawType, props = {}) {
   if (type === "number") return "number";
   if (type === "checkbox") return "checkbox";
   if (type === "checkboxgroup") return "checkboxgroup";
+  // A Gallery used as an API input is a multi-image parameter, not layout.
+  if (type === "gallery") return "gallery";
   if (type === "dropdown" || type === "multiselect") return "select";
   if (type === "radio") return "radio";
   if (type === "image" || type === "sketchpad" || type === "imageeditor") return "image";
@@ -79,6 +81,7 @@ export function coerceChoiceValue(choices, value) {
 export function defaultValueFor(type, value, choices) {
   if (type === "checkbox") return value === true;
   if (type === "checkboxgroup") return Array.isArray(value) ? value.map((item) => coerceChoiceValue(choices, item)) : [];
+  if (type === "gallery") return Array.isArray(value) ? value : [];
   if (type === "number" || type === "slider") return number(value) ?? (value ?? null);
   if (type === "select" || type === "radio") {
     return value == null ? (choices[0]?.value ?? "") : coerceChoiceValue(choices, value);
@@ -159,8 +162,16 @@ export function parseSpaceConfig(config) {
     if (apiName.startsWith("js_")) continue;
     if (!/^[\w.-]+$/.test(apiName)) continue;
     if (dep.backend_fn === false || dep.api_visibility === "private") continue;
-    const inputs = Array.isArray(dep.inputs) ? dep.inputs.filter((id) => typeof id === "number") : [];
-    const outputs = Array.isArray(dep.outputs) ? dep.outputs.filter((id) => typeof id === "number") : [];
+    // Gradio can list State/internal components in dependencies while marking
+    // them skip_api. They are omitted from the public named-endpoint signature
+    // and must not become phantom null arguments in a queued API call.
+    const apiComponent = (id) => components.get(id)?.skip_api !== true;
+    const inputs = Array.isArray(dep.inputs)
+      ? dep.inputs.filter((id) => typeof id === "number" && apiComponent(id))
+      : [];
+    const outputs = Array.isArray(dep.outputs)
+      ? dep.outputs.filter((id) => typeof id === "number" && apiComponent(id))
+      : [];
     if (!outputs.length) continue;
     endpoints.push({
       apiName,
@@ -330,6 +341,8 @@ export function normalizeOutputs(value, label = "Output", baseUrl = "", index = 
   }
   const record = isRecord(value) ? value : null;
   if (record) {
+    if (record.image && isRecord(record.image)) return normalizeOutputs(record.image, label, baseUrl, index);
+    if (record.video && isRecord(record.video)) return normalizeOutputs(record.video, label, baseUrl, index);
     const mime = String(record.mime_type ?? record.mime ?? "");
     const url = typeof record.url === "string" ? record.url : typeof record.path === "string" ? record.path : "";
     if (url) {
