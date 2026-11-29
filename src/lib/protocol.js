@@ -12,7 +12,9 @@ const LAYOUT_TYPES = new Set([
   "column", "row", "group", "accordion", "tabs", "tabitem", "highlightedtext", "gallery",
 ]);
 
-const MEDIA_TYPES = new Set(["image", "video", "audio", "gallery", "file"]);
+// Some Spaces return a generated image as a Gradio HTML component
+// containing a safe <img src="…"> rather than an Image component.
+const MEDIA_TYPES = new Set(["image", "video", "audio", "gallery", "file", "html", "imageslider"]);
 
 export const CONFIG_PATHS = ["/config", "/gradio_api/config", "/api/config"];
 
@@ -119,10 +121,12 @@ export function scoreEndpoint(endpoint) {
   const types = endpoint.outputs.map((output) => output.type);
   let score = 0;
   if (types.includes("video")) score += 50;
-  if (types.includes("image") || types.includes("gallery")) score += 40;
+  if (types.includes("image") || types.includes("gallery") || types.includes("imageslider")
+    || endpoint.outputs.some((output) => output.type === "html" && /image|photo|picture/i.test(output.label))) score += 40;
   if (types.includes("audio")) score += 12;
   if (/^(infer|generate|predict|process)$/i.test(endpoint.apiName)) score += 30;
   else if (/generat|infer|predict|txt2|text_to|image_to|i2v|t2v|\brun\b/i.test(endpoint.apiName)) score += 16;
+  if (/edit|upscale|remov|swap/i.test(endpoint.apiName)) score += 20;
   if (endpoint.fields.some((field) => !field.hidden && ["textarea", "image", "text"].includes(field.type))) score += 6;
   return score;
 }
@@ -149,7 +153,10 @@ export function parseSpaceConfig(config) {
     const apiName = typeof dep.api_name === "string" ? dep.api_name.replace(/^\//, "") : "";
     if (!apiName || isExampleLoader(apiName)) continue;
     if (["false", "null", "lambda"].includes(apiName)) continue;
-    if (apiName.startsWith("_") || apiName.startsWith("js_")) continue;
+    // Leading underscores are valid Gradio API names (for example
+    // _submit_i2v and _submit_t2v in Omni Video Factory). Hide only functions
+    // that Gradio explicitly marks as client-only/private.
+    if (apiName.startsWith("js_")) continue;
     if (!/^[\w.-]+$/.test(apiName)) continue;
     if (dep.backend_fn === false || dep.api_visibility === "private") continue;
     const inputs = Array.isArray(dep.inputs) ? dep.inputs.filter((id) => typeof id === "number") : [];
@@ -185,9 +192,11 @@ export function parseSpaceConfig(config) {
 }
 
 export function taskFromEndpoints(endpoints) {
-  const types = (endpoints ?? []).flatMap((endpoint) => endpoint.outputs.map((output) => output.type));
+  const outputs = (endpoints ?? []).flatMap((endpoint) => endpoint.outputs);
+  const types = outputs.map((output) => output.type);
   if (types.includes("video")) return "video";
-  if (types.includes("image") || types.includes("gallery")) return "image";
+  if (types.includes("image") || types.includes("gallery") || types.includes("imageslider")
+    || outputs.some((output) => output.type === "html" && /image|photo|picture/i.test(output.label))) return "image";
   if (types.includes("audio")) return "audio";
   return "other";
 }
@@ -267,8 +276,26 @@ export function endpointFor(space, apiName, { fallback = true } = {}) {
   return fallback ? space?.endpoints?.[0] : undefined;
 }
 
-/**
- * Normalize a Gradio output payload into displayable items.
+function mediaFromHtml(value, label, baseUrl) {
+  const items = [];
+  const tags = String(value).matchAll(/<(?:img|video|audio|source)\b[^>]*>/gi);
+  for (const tag of tags) {
+    const src = /\bsrc\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27|([^\s>]+))/i.exec(tag[0]);
+    const raw = src?.[1] ?? src?.[2] ?? src?.[3] ?? "";
+    if (!raw || /^(?:blob:|javascript:|data:text\/)/i.test(raw)) continue;
+    let candidate = raw;
+    if (/^(?:\/|file=)/.test(candidate) && baseUrl) {
+      candidate = baseUrl.replace(/\/+$/, "") + (candidate.startsWith("/") ? candidate : "/" + candidate);
+    }
+    const normalized = normalizeOutputs(candidate, label, baseUrl);
+    for (const item of normalized) {
+      if (["image", "video", "audio"].includes(item.kind)) items.push(item);
+    }
+  }
+  return items;
+}
+
+/** Normalize a Gradio output payload into displayable items.
  * Every URL is validated, so a hostile endpoint cannot inject markup through it.
  */
 export function normalizeOutputs(value, label = "Output", baseUrl = "", index = 0) {
@@ -279,6 +306,10 @@ export function normalizeOutputs(value, label = "Output", baseUrl = "", index = 
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return [];
+    if (/^</.test(trimmed)) {
+      const extracted = mediaFromHtml(trimmed, label, baseUrl);
+      if (extracted.length) return extracted;
+    }
     if (/^data:(image|video|audio)\//i.test(trimmed)) {
       if (!isSafeMediaUrl(trimmed)) return [{ kind: "text", text: "Inline media was rejected as unsafe.", label }];
       return [{ kind: /^data:(image|video|audio)/i.exec(trimmed)[1].toLowerCase(), url: trimmed, label }];
@@ -452,4 +483,3 @@ export async function readGradioStream(response, { onProgress, events } = {}) {
 export function summarise(text, max = 600) {
   return clampText(String(text ?? "").replace(/\s+/g, " ").trim(), max);
 }
-
