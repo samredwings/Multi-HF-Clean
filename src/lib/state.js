@@ -53,8 +53,11 @@ export function cleanEndpoint(raw) {
       max: isFiniteNumber(field.max) ? field.max : undefined,
       step: isFiniteNumber(field.step) ? field.step : undefined,
       choices: (Array.isArray(field.choices) ? field.choices : [])
-        .map((choice) => (isRecord(choice) && typeof choice.value === "string"
-          ? { label: clampText(choice.label, 120) || choice.value, value: clampText(choice.value, 400) }
+        .map((choice) => (isRecord(choice) && (typeof choice.value === "string" || isFiniteNumber(choice.value))
+          ? {
+            label: clampText(choice.label, 120) || String(choice.value),
+            value: typeof choice.value === "string" ? clampText(choice.value, 400) : choice.value,
+          }
           : null))
         .filter(Boolean),
       allowCustom: field.allowCustom === true,
