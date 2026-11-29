@@ -105,6 +105,26 @@ test("HTML-backed image result components keep their generation endpoints discov
   assert.equal(taskFromEndpoints(parsed.endpoints), "image");
 });
 
+test("image editing ranks ahead of text-to-image and result-navigation actions", () => {
+  const parsed = parseSpaceConfig({
+    version: "5.44.1",
+    components: [
+      { id: 1, type: "image", props: { label: "Image to edit" } },
+      { id: 2, type: "html", props: { label: "Output Image" } },
+      { id: 3, type: "image", props: { label: "Use result as input" } },
+      { id: 4, type: "textbox", props: { label: "Prompt", lines: 2 } },
+      { id: 5, type: "html", props: { label: "Output Image" } },
+    ],
+    dependencies: [
+      { id: 1, api_name: "text_to_image_interface", inputs: [4], outputs: [5] },
+      { id: 2, api_name: "edit_image_interface", inputs: [1, 4], outputs: [2] },
+      { id: 3, api_name: "use_result_as_input", inputs: [3], outputs: [1] },
+    ],
+  });
+  assert.equal(parsed.endpoints[0].apiName, "edit_image_interface");
+  assert.ok(parsed.endpoints.findIndex((endpoint) => endpoint.apiName === "text_to_image_interface") > 0);
+});
+
 test("Gradio ImageSlider outputs are treated as image-generation endpoints", () => {
   const parsed = parseSpaceConfig({
     version: "6.28.0",
