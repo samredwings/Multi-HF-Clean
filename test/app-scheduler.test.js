@@ -13,3 +13,8 @@ test("startQueue reuses its active scheduler promise instead of starting a secon
   assert.match(body, /if \(schedulerPromise\) return schedulerPromise;/);
   assert.match(body, /schedulerPromise = schedulerLoop\(\)\.finally\(/);
 });
+
+test("numeric dropdown defaults compare against option values without losing their type", async () => {
+  const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
+  assert.match(source, /String\(current \?\? ""\) === String\(choice\.value\)/);
+});
