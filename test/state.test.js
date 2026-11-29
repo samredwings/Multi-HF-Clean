@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  exportWorkspace, makeSpace, persistableResult, recoverRunningJobs, sanitizeWorkspace,
+  cleanEndpoint, exportWorkspace, makeSpace, persistableResult, recoverRunningJobs, sanitizeWorkspace,
   serializeWorkspace, emptyWorkspace, workspaceStoragePayload, MAX_WORKSPACE_STORAGE_CHARS,
 } from "../src/lib/state.js";
 import { spaceRecord } from "./fixtures.js";
@@ -103,4 +103,28 @@ test("workspace storage payload rejects data beyond the localStorage safety budg
     profiles: [{ id: "large", name: "Large", spaceId: "owner/space", values: { c1: "x".repeat(MAX_WORKSPACE_STORAGE_CHARS + 1) } }],
   };
   assert.throws(() => workspaceStoragePayload(state), /workspace is too large/i);
+});
+
+
+test("numeric Gradio dropdown choices survive Space normalization with their number types", () => {
+  const endpoint = cleanEndpoint({
+    apiName: "generate",
+    fields: [{
+      key: "c1", label: "Resolution", type: "select",
+      choices: [
+        { label: "512", value: 512 },
+        { label: "768", value: 768 },
+        { label: "Custom", value: "custom" },
+        { label: "Invalid", value: null },
+      ],
+      defaultValue: 768,
+    }],
+    outputs: [{ key: "o2", label: "Image", type: "image" }],
+  });
+  assert.deepEqual(endpoint.fields[0].choices, [
+    { label: "512", value: 512 },
+    { label: "768", value: 768 },
+    { label: "Custom", value: "custom" },
+  ]);
+  assert.equal(endpoint.fields[0].defaultValue, 768);
 });
