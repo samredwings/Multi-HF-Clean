@@ -165,4 +165,152 @@ test("a 404 on the schema check marks the Space as drifted", async () => {
   ]);
   const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
   const result = await runner.checkSpace(spaceRecord(), "");
-  assert.equal(resul
+  assert.equal(result.ready, false);
+  assert.equal(result.reason, BLOCK_REASON.drifting);
+});
+
+test("a renamed endpoint in the live schema is detected as drift before dispatch", async () => {
+  const renamed = {
+    ...matchingConfig,
+    dependencies: [{ id: 0, api_name: "generate_v2", inputs: [1], outputs: [2], backend_fn: true }],
+  };
+  const fetchImpl = fakeFetch([
+    ["/api/spaces/", () => json({ runtime: { stage: "RUNNING" } })],
+    ["/config", () => json(renamed)],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const result = await runner.checkSpace(spaceRecord(), "");
+  assert.equal(result.ready, false);
+  assert.equal(result.reason, BLOCK_REASON.drifting);
+});
+
+test("a private flag from the Hub is what unlocks the token, not the stored record", async () => {
+  const fetchImpl = fakeFetch([
+    ["/api/spaces/", () => json({ private: true, runtime: { stage: "RUNNING" } })],
+    ["/config", () => json(matchingConfig)],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const result = await runner.checkSpace(spaceRecord({ private: false }), "hf_secret");
+  assert.equal(result.ready, true);
+  assert.equal(result.facts.private, true);
+  const schemaCall = fetchImpl.calls.find((call) => call.url.endsWith("/config"));
+  assert.equal(schemaCall.options.headers.Authorization, "Bearer hf_secret");
+});
+
+test("a queue-mode job streams its result through the stored event names", async () => {
+  const fetchImpl = fakeFetch([
+    ["/gradio_api/call/generate/evt-1", () => new Response('event: complete\ndata: {"data":["https://x.test/out.png"]}\n\n')],
+    ["/gradio_api/call/generate", () => json({ event_id: "evt-1" })],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const outcome = await runner.runJob({
+    space: spaceRecord(),
+    job: job("j1", "owner/space"),
+    token: null,
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.results[0].url, "https://x.test/out.png");
+  assert.equal(outcome.results[0].kind, "image");
+});
+
+test("gallery file inputs upload multiple images as Gradio GalleryData and normalize the results", async () => {
+  const endpoint = {
+    apiName: "infer",
+    fields: [{ key: "c7", label: "Input Images", type: "gallery", hidden: false, defaultValue: [] }],
+    outputs: [{ key: "o10", label: "Result", type: "gallery" }],
+  };
+  const space = { ...spaceRecord(), endpoints: [endpoint], activeApi: "infer" };
+  const twoFiles = [
+    new File(["one"], "one.png", { type: "image/png" }),
+    new File(["two"], "two.png", { type: "image/png" }),
+  ];
+  const resultData = 'data: [{"image":{"url":"https://x.test/out1.png","mime_type":"image/png"}},{"image":{"url":"https://x.test/out2.png","mime_type":"image/png"}}]';
+  const sse = ["event: complete", resultData, "", ""].join(String.fromCharCode(10));
+  const fetchImpl = fakeFetch([
+    ["/gradio_api/call/infer/evt-gallery", () => new Response(sse)],
+    ["/gradio_api/upload", () => json(["/tmp/one.png", "/tmp/two.png"])],
+    ["/gradio_api/call/infer", () => json({ event_id: "evt-gallery" })],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const outcome = await runner.runJob({
+    space,
+    job: job("gallery-job", "owner/space", { apiName: "infer", values: { c7: ["one.png", "two.png"] }, files: ["c7"] }),
+    files: new Map([["c7", twoFiles]]),
+    token: null,
+  });
+  assert.equal(outcome.ok, true, outcome.message);
+  assert.equal(outcome.results.length, 2);
+  assert.ok(outcome.results.every((item) => item.kind === "image"));
+  const call = fetchImpl.calls.find((item) => item.url.endsWith("/gradio_api/call/infer"));
+  const upload = fetchImpl.calls.find((item) => item.url.endsWith("/gradio_api/upload"));
+  assert.deepEqual(upload.options.body.getAll("files").map((file) => file.name), ["one.png", "two.png"]);
+  const body = JSON.parse(call.options.body);
+  assert.equal(body.data[0].length, 2);
+  assert.equal(body.data[0][0].image.path, "/tmp/one.png");
+  assert.equal(body.data[0][1].image.path, "/tmp/two.png");
+  assert.equal(body.data[0][0].image.meta._type, "gradio.FileData");
+  assert.deepEqual(body.data[0].map((item) => item.caption), [null, null]);
+});
+
+test("a 404 from the call endpoint is classified as a protocol problem", async () => {
+  const fetchImpl = fakeFetch([
+    ["/gradio_api/call/", () => new Response("not found", { status: 404 })],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const outcome = await runner.runJob({ space: spaceRecord(), job: job("j1", "owner/space"), token: null });
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.kind, FAILURE.protocol);
+});
+
+test("a quota message from the Space is classified as quota, not a generic failure", async () => {
+  const fetchImpl = fakeFetch([
+    ["/gradio_api/call/", () => new Response("You have exceeded your GPU quota", { status: 500 })],
+  ]);
+  const runner = createRunner({ fetchImpl, hubRateGate: async () => {}, configRateGate: async () => {} });
+  const outcome = await runner.runJob({ space: spaceRecord(), job: job("j1", "owner/space"), token: null });
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.kind, FAILURE.quota);
+});
+
+test("a missing local file pauses the job instead of uploading nothing", async () => {
+  const space = spaceRecord({
+    endpoints: [{
+      apiName: "generate",
+      fields: [{ key: "c1", label: "Image", type: "image", hidden: false, choices: [] }],
+      outputs: [{ key: "o2", label: "Out", type: "image" }],
+    }],
+  });
+  const runner = createRunner({ fetchImpl: fakeFetch([]) });
+  const outcome = await runner.runJob({
+    space,
+    job: job("j1", "owner/space", { values: {}, files: ["c1"] }),
+    token: null,
+    files: new Map(),
+  });
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.kind, FAILURE.fatal);
+  assert.match(outcome.message, /no longer in memory/);
+});
+
+test("an unknown endpoint fails as protocol drift, not as a phantom retry", async () => {
+  const runner = createRunner({ fetchImpl: fakeFetch([]) });
+  const outcome = await runner.runJob({
+    space: spaceRecord(), job: job("j1", "owner/space", { apiName: "gone" }), token: null,
+  });
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.kind, FAILURE.protocol);
+});
+
+test("call plan tolerates a missing fields array in a corrupted stored endpoint", () => {
+  const space = spaceRecord();
+  const plan = buildCallPlan({
+    space,
+    endpoint: { apiName: "generate" },
+    values: {},
+    protocol: space.protocol,
+    token: null,
+    privateSpace: false,
+  });
+  assert.deepEqual(plan.data, []);
+  assert.deepEqual(plan.fileFields, []);
+});

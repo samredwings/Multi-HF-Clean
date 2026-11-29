@@ -125,4 +125,184 @@ test("image editing ranks ahead of text-to-image and result-navigation actions",
   assert.ok(parsed.endpoints.findIndex((endpoint) => endpoint.apiName === "text_to_image_interface") > 0);
 });
 
-test("Gradio skip_api State components are
+test("Gradio skip_api State components are omitted from the public endpoint argument list", () => {
+  const parsed = parseSpaceConfig({
+    version: "6.1.0",
+    components: [
+      { id: 49, type: "state", skip_api: true, props: { value: null } },
+      { id: 7, type: "gallery", props: { label: "Input Images", value: [] } },
+      { id: 13, type: "textbox", props: { label: "Prompt" } },
+      { id: 10, type: "gallery", props: { label: "Result" } },
+    ],
+    dependencies: [{ id: 1, api_name: "infer", inputs: [49, 7, 13], outputs: [10] }],
+  });
+  assert.deepEqual(parsed.endpoints[0].fields.map((field) => field.key), ["c7", "c13"]);
+  assert.deepEqual(parsed.endpoints[0].fields.map((field) => field.type), ["gallery", "textarea"]);
+});
+
+test("Gallery components used as Gradio API inputs are exposed as multi-image fields", () => {
+  const parsed = parseSpaceConfig({
+    version: "6.1.0",
+    api_prefix: "/gradio_api",
+    components: [
+      { id: 7, type: "gallery", props: { label: "Input Images", value: [] } },
+      { id: 10, type: "gallery", props: { label: "Result", value: [] } },
+    ],
+    dependencies: [{ id: 1, api_name: "infer", inputs: [7], outputs: [10] }],
+  });
+  const field = parsed.endpoints[0].fields[0];
+  assert.equal(field.type, "gallery");
+  assert.equal(field.hidden, false);
+  assert.deepEqual(field.defaultValue, []);
+  assert.equal(taskFromEndpoints(parsed.endpoints), "image");
+});
+
+test("Gradio ImageSlider outputs are treated as image-generation endpoints", () => {
+  const parsed = parseSpaceConfig({
+    version: "6.28.0",
+    api_prefix: "/gradio_api",
+    components: [
+      { id: 1, type: "image", props: { label: "Reference Face" } },
+      { id: 2, type: "imageslider", props: { label: "Before / After" } },
+      { id: 3, type: "number", props: { label: "Seed used" } },
+    ],
+    dependencies: [{ id: 1, api_name: "face_swap", inputs: [1], outputs: [2, 3] }],
+  });
+  assert.equal(parsed.endpoints[0].apiName, "face_swap");
+  assert.equal(taskFromEndpoints(parsed.endpoints), "image");
+});
+
+test("safe media URLs are extracted from Gradio HTML results without rendering HTML", () => {
+  const results = normalizeOutputs(
+    '<div class="result"><img src="https://cdn.example.test/result.png" onerror="alert(1)"></div>',
+    "Output Image",
+    "https://space.example.test",
+  );
+  assert.deepEqual(results, [{
+    kind: "image",
+    url: "https://cdn.example.test/result.png",
+    label: "Output Image",
+  }]);
+  const hostile = normalizeOutputs('<img src="javascript:alert(1)">', "Output Image");
+  assert.equal(hostile[0].kind, "text");
+});
+
+test("Gradio 5 config resolves to the queue contract and honours private visibility", () => {
+  const protocol = deriveProtocol({ config: gradio5Config, configPath: "/config" });
+  assert.equal(protocol.mode, "queue");
+  assert.equal(protocol.callPath, "/gradio_api/call");
+  assert.deepEqual(protocol.streamEvents.complete, ["complete", "process_completed"]);
+  const parsed = parseSpaceConfig(gradio5Config);
+  assert.deepEqual(parsed.endpoints.map((e) => e.apiName), ["infer"]);
+  const stateField = parsed.endpoints[0].fields.find((field) => field.key === "c12");
+  assert.equal(stateField.hidden, true, "state inputs are hidden but kept for passthrough");
+  assert.deepEqual(stateField.passthrough, { seed: 1 });
+});
+
+test("a prefixless config falls back to the path that served it, not a hardcoded default", () => {
+  const servedFromOldBase = deriveProtocol({ config: gradio5NoPrefixConfig, configPath: "/config" });
+  assert.equal(servedFromOldBase.base, "/gradio_api");
+  const servedFromApi = deriveProtocol({ config: { ...gradio5NoPrefixConfig, version: "" }, configPath: "/api/config" });
+  assert.equal(servedFromApi.base, "/api");
+  assert.equal(servedFromApi.mode, "legacy");
+});
+
+test("an unversioned config is flagged unverified so the probe must confirm it", () => {
+  const protocol = deriveProtocol({ config: unknownVersionConfig, configPath: "/config" });
+  assert.equal(protocol.verified, false);
+  assert.equal(protocol.mode, "predict");
+});
+
+test("config candidates are tried in a fixed order", () => {
+  assert.deepEqual(configUrlCandidates("https://a-b.hf.space"), [
+    "https://a-b.hf.space/config",
+    "https://a-b.hf.space/gradio_api/config",
+    "https://a-b.hf.space/api/config",
+  ]);
+});
+
+test("endpoints without outputs or with bad names are dropped", () => {
+  const parsed = parseSpaceConfig({
+    version: "5.0.0",
+    components: [{ id: 1, type: "textbox", props: {} }],
+    dependencies: [
+      { api_name: "no_out", inputs: [1], outputs: [] },
+      { api_name: "bad name!", inputs: [1], outputs: [1] },
+      { api_name: "js_fn", inputs: [1], outputs: [1] },
+      { api_name: "ok", inputs: [1], outputs: [1] },
+    ],
+  });
+  assert.deepEqual(parsed.endpoints.map((e) => e.apiName), ["ok"]);
+});
+
+test("failure classes drive queue decisions, and a 404 is a protocol problem", () => {
+  assert.equal(classifyFailure(404, "Not Found"), FAILURE.protocol);
+  assert.equal(classifyFailure(405, "Method Not Allowed"), FAILURE.protocol);
+  assert.equal(classifyFailure(401, "Unauthorized"), FAILURE.auth);
+  assert.equal(classifyFailure(402, "Payment required"), FAILURE.quota);
+  assert.equal(classifyFailure(503, "Upstream unavailable"), FAILURE.transient);
+  assert.equal(classifyFailure(200, "Space is sleeping"), FAILURE.waking);
+  assert.equal(classifyFailure(200, "content policy blocked"), FAILURE.policy);
+  assert.equal(classifyFailure(500, "boom"), FAILURE.fatal);
+});
+
+test("only waking and transient failures are retried automatically", () => {
+  assert.equal(isRetryable(FAILURE.waking), true);
+  assert.equal(isRetryable(FAILURE.transient), true);
+  assert.equal(isRetryable(FAILURE.protocol), false);
+  assert.equal(isRetryable(FAILURE.quota), false);
+  assert.equal(isRetryable(FAILURE.fatal), false);
+});
+
+test("quota never invents a reset time; other classes back off", () => {
+  assert.equal(retryDelay(FAILURE.quota, { now: 1000 }), null);
+  assert.equal(retryDelay(FAILURE.quota, { resetAt: 5000, now: 1000 }), 4000);
+  assert.equal(retryDelay(FAILURE.waking, { attempts: 0 }), 8000);
+  assert.equal(retryDelay(FAILURE.waking, { attempts: 6 }), 300000);
+  assert.equal(retryDelay(FAILURE.transient, { attempts: 0 }), 2000);
+  assert.equal(retryDelay(FAILURE.transient, { attempts: 1 }), 4000);
+  assert.equal(retryDelay(FAILURE.transient, { attempts: 2 }), 8000);
+  assert.equal(retryDelay(FAILURE.transient, { attempts: 8 }), 60000);
+  assert.equal(retryDelay(FAILURE.fatal, {}), null);
+});
+
+test("output normalization rejects hostile URLs instead of rendering them", () => {
+  const injected = normalizeOutputs('https://x.test/a.png" onerror="alert(1)', "x");
+  assert.equal(injected[0].kind, "text");
+  const javascript = normalizeOutputs([{ url: "javascript:alert(1)" }], "x");
+  assert.equal(javascript[0].kind, "text");
+  const relative = normalizeOutputs("/file=/tmp/out.png", "x", "https://a-b.hf.space");
+  assert.equal(relative[0].url, "https://a-b.hf.space/file=/tmp/out.png");
+  assert.equal(relative[0].kind, "image");
+  const video = normalizeOutputs([{ url: "https://x.test/c.mp4", mime_type: "video/mp4" }], "x");
+  assert.equal(video[0].kind, "video");
+});
+
+test("SSE reader handles CRLF, progress, and completion", async () => {
+  const seen = [];
+  const data = await readGradioStream(
+    streamOf('event: generating\r\ndata: {"progress":0.5}\r\n\r\nevent: complete\r\ndata: ["https://x.test/o.png"]\r\n\r\n'),
+    { onProgress: (payload) => seen.push(payload) },
+  );
+  assert.deepEqual(data, ["https://x.test/o.png"]);
+  assert.equal(seen[0].progress, 0.5);
+});
+
+test("SSE reader surfaces server errors with their text", async () => {
+  await assert.rejects(
+    readGradioStream(streamOf('event: error\ndata: "You have exceeded your GPU quota"\n\n')),
+    /GPU quota/,
+  );
+  await assert.rejects(readGradioStream(streamOf("event: heartbeat\ndata: null\n\n")), /ended before/);
+});
+
+test("SSE reader accepts a process_completed frame with the output nested", async () => {
+  const data = await readGradioStream(streamOf('event: process_completed\ndata: {"output":{"data":["https://x.test/a.png"]}}\n\n'));
+  assert.deepEqual(data, ["https://x.test/a.png"]);
+});
+
+test("endpoint ranking does not treat run_benchmark as a generation endpoint", () => {
+  const emptyEndpoint = (apiName) => ({ apiName, outputs: [], fields: [] });
+  assert.equal(scoreEndpoint(emptyEndpoint("run_benchmark")), 0);
+  assert.equal(scoreEndpoint(emptyEndpoint("run")), 16);
+});
