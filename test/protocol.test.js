@@ -44,11 +44,12 @@ test("numeric Gradio dropdown choices retain numeric types through defaults and 
       { id: 5, type: "radio", props: { label: "Resolution", choices: [["384", 384], ["512", 512]], value: 384 } },
       { id: 6, type: "dropdown", props: { label: "Mode", choices: [["Fast", "fast"], ["Quality", "quality"]], value: "quality" } },
       { id: 7, type: "checkboxgroup", props: { label: "Sizes", choices: [512, 1024], value: [512] } },
-      { id: 8, type: "image", props: { label: "Output" } },
+      { id: 8, type: "dropdown", props: { label: "Raw resolution", choices: [1024, 1536, 2048], value: 1536 } },
+      { id: 9, type: "image", props: { label: "Output" } },
     ],
-    dependencies: [{ api_name: "generate", inputs: [1, 2, 3, 4, 5, 6, 7], outputs: [8] }],
+    dependencies: [{ api_name: "generate", inputs: [1, 2, 3, 4, 5, 6, 7, 8], outputs: [9] }],
   });
-  const [resolution, fps, sceneCount, sceneSeconds, factoryResolution, mode, sizes] = parsed.endpoints[0].fields;
+  const [resolution, fps, sceneCount, sceneSeconds, factoryResolution, mode, sizes, rawResolution] = parsed.endpoints[0].fields;
   assert.deepEqual(resolution.choices.map((choice) => [choice.label, choice.value]), [
     ["1K (1024² area)", 1024], ["1.5K (1536² area)", 1536], ["2K (2048² area, full GPU)", 2048],
   ]);
@@ -60,6 +61,10 @@ test("numeric Gradio dropdown choices retain numeric types through defaults and 
   assert.deepEqual(sceneCount.choices.map((choice) => choice.value), [1, 2, 3, 4]);
   assert.deepEqual(sceneSeconds.choices.map((choice) => choice.value), [3, 5]);
   assert.deepEqual(factoryResolution.choices.map((choice) => choice.value), [384, 512]);
+  assert.deepEqual(rawResolution.choices.map((choice) => choice.value), [1024, 1536, 2048]);
+  assert.equal(rawResolution.defaultValue, 1536);
+  assert.equal(coerceChoiceValue(rawResolution.choices, "1536"), 1536);
+  assert.equal(typeof coerceChoiceValue(rawResolution.choices, "1536"), "number");
   assert.equal(mode.defaultValue, "quality");
   assert.equal(coerceChoiceValue(mode.choices, "fast"), "fast");
   assert.deepEqual(sizes.defaultValue, [512]);
@@ -186,7 +191,6 @@ test("safe media URLs are extracted from Gradio HTML results without rendering H
   const hostile = normalizeOutputs('<img src="javascript:alert(1)">', "Output Image");
   assert.equal(hostile[0].kind, "text");
 });
-
 test("Gradio 5 config resolves to the queue contract and honours private visibility", () => {
   const protocol = deriveProtocol({ config: gradio5Config, configPath: "/config" });
   assert.equal(protocol.mode, "queue");
