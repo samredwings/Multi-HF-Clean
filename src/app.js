@@ -5,7 +5,7 @@ import {
 } from "./lib/protocol.js";
 import {
   clampConcurrency, emptyWorkspace, exportWorkspace, makeSpace, recoverRunningJobs,
-  sanitizeWorkspace, serializeWorkspace, STORAGE_KEY, upsertSpace, WORKSPACE_VERSION,
+  sanitizeWorkspace, workspaceStoragePayload, STORAGE_KEY, upsertSpace, WORKSPACE_VERSION,
 } from "./lib/state.js";
 import {
   BLOCK_REASON, createRunner, describeLane, LANE, laneFor, nextLaneState, planDispatch,
@@ -13,7 +13,7 @@ import {
 import { escapeHtml, safeId, timeAgo, fmtDate, waitForHubRequest, waitForSpaceConfigProbe } from "./lib/util.js";
 import { retryDelay, FAILURE } from "./lib/protocol.js";
 import { createAndroidBridgeClient } from "./lib/android-bridge.js";
-import { eligibleJobsForDispatch, earliestPendingRetry, dispatchStaggered } from "./lib/scheduler.js";
+import { eligibleJobsForDispatch, earliestPendingRetry, dispatchStaggered, retryAfterFromSpaces } from "./lib/scheduler.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -38,8 +38,8 @@ let currentTab = "queue";
 let queueRunning = false;
 let queuePaused = false;
 let schedulerPromise = null;
-const spaceRetryAfter = new Map();
 let appState = loadState();
+const spaceRetryAfter = retryAfterFromSpaces(appState.spaces);
 const runner = createRunner();
 
 function loadState() {
@@ -79,7 +79,7 @@ function loadState() {
 
 function saveState() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeWorkspace(appState)));
+    localStorage.setItem(STORAGE_KEY, workspaceStoragePayload(appState));
   } catch (error) {
     showNotice(`Browser storage is full. Export your workspace and remove old results. ${error.message}`, "error");
   }
@@ -662,7 +662,7 @@ function fieldMarkup(field, value) {
   } else if (["select", "radio"].includes(field.type)) {
     const current = value ?? field.defaultValue;
     const choices = (field.choices ?? [])
-      .map((choice) => `<option value="${escapeHtml(choice.value)}" ${String(current ?? "") === choice.value ? "selected" : ""}>${escapeHtml(choice.label)}</option>`)
+      .map((choice) => `<option value="${escapeHtml(choice.value)}" ${String(current ?? "") === String(choice.value) ? "selected" : ""}>${escapeHtml(choice.label)}</option>`)
       .join("");
     input = `<select ${common}>${choices || `<option value="">No choices detected</option>`}</select>`;
   } else if (field.type === "slider") {
@@ -670,12 +670,16 @@ function fieldMarkup(field, value) {
     input = `<input ${common} type="range" min="${escapeHtml(field.min ?? 0)}" max="${escapeHtml(field.max ?? 100)}" step="${escapeHtml(field.step ?? 1)}" value="${escapeHtml(current)}"><output data-output-for="${escapeHtml(id)}">${escapeHtml(current)}</output>`;
   } else if (field.type === "number") {
     input = `<input ${common} type="number" ${field.min != null ? `min="${escapeHtml(field.min)}"` : ""} ${field.max != null ? `max="${escapeHtml(field.max)}"` : ""} step="${escapeHtml(field.step ?? "any")}" value="${escapeHtml(value ?? field.defaultValue ?? "")}">`;
-  } else if (["image", "video", "audio", "file"].includes(field.type)) {
-    const accept = field.type === "image" ? "image/*"
+  } else if (["image", "video", "audio", "file", "gallery"].includes(field.type)) {
+    const accept = field.type === "image" || field.type === "gallery" ? "image/*"
       : field.type === "video" ? "video/*"
         : field.type === "audio" ? "audio/*"
           : "image/*,video/*,audio/*,application/octet-stream";
-    input = `<input ${common} type="file" accept="${accept}"><small>The file stays in this tab and is uploaded to this Space when the job runs.</small>`;
+    const multiple = field.type === "gallery" ? "multiple" : "";
+    const detail = field.type === "gallery" ? "Select one or more images; they are uploaded as a Gradio gallery when the job runs."
+      : "The file stays in this tab and is uploaded to this Space when the job runs.";
+    input = `<input ${common} type="file" accept="${accept}" ${multiple}><small>${detail}</small>`;
+
   } else {
     input = `<input ${common} type="text" value="${escapeHtml(value ?? field.defaultValue ?? "")}" placeholder="${escapeHtml(field.placeholder || "")}">`;
   }
@@ -695,6 +699,10 @@ function collectValues(form, endpoint, fileMap) {
     if (field.type === "checkboxgroup") {
       values[field.key] = inputs.filter((item) => item.checked)
         .map((item) => coerceChoiceValue(field.choices, item.value));
+    } else if (field.type === "gallery") {
+      const files = [...(input.files ?? [])];
+      if (files.length) fileMap.set(field.key, files);
+      values[field.key] = files.map((file) => file.name);
     } else if (["image", "video", "audio", "file"].includes(field.type)) {
       const file = input.files?.[0];
       if (file) fileMap.set(field.key, file);
@@ -939,6 +947,7 @@ async function runOne(job) {
   if (result.ok) {
     job.status = "done"; job.result = result.results ?? []; job.error = ""; job.finishedAt = Date.now(); job.progress = 1; job.attempts = 0; job.updatedAt = Date.now();
     spaceRetryAfter.delete(space.id);
+    delete space.retryAfterAt;
     clearSpaceBlock(space); healthCache.set(space.id, { at: Date.now(), ready: true, result: { ready: true } });
     ping(`Completed: ${job.name}`);
   } else {
@@ -967,7 +976,8 @@ async function runOne(job) {
       job.status = "ready";
       const delay = retryDelay(FAILURE.transient, { attempts: job.attempts - 1 }) ?? 2_000;
       job.error += ` — retrying in ${Math.ceil(delay / 1000)}s (${job.attempts}/3).`;
-      spaceRetryAfter.set(space.id, Date.now() + delay);
+      space.retryAfterAt = Date.now() + delay;
+      spaceRetryAfter.set(space.id, space.retryAfterAt);
     } else {
       job.status = "failed";
     }
@@ -979,6 +989,7 @@ async function runOne(job) {
 
 function startQueue() {
   if (queuePaused) queuePaused = false;
+  if (schedulerPromise) return schedulerPromise;
   if (queueRunning) { scheduleQueue(); return schedulerPromise; }
   queueRunning = true;
   schedulerPromise = schedulerLoop().finally(() => {
@@ -1084,7 +1095,7 @@ function importWorkspace(data) {
   const count = next.spaces.length;
   if (!confirm(`Replace this workspace with ${count} Space(s), ${next.jobs.length} job(s), and ${next.profiles.length} profile(s)? All imported Spaces need a fresh probe. Tokens and file uploads are never imported.`)) return;
   appState = next;
-  accountTokens.clear(); jobFiles.clear(); healthCache.clear();
+  accountTokens.clear(); jobFiles.clear(); healthCache.clear(); spaceRetryAfter.clear();
   saveState(); currentTab = "spaces"; render(); ping("Workspace imported. Probe each Space and reconnect any account before running.");
 }
 

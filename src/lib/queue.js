@@ -139,13 +139,13 @@ export function buildCallPlan({ space, endpoint, values, protocol, token, privat
   const host = space.host;
   const data = [];
   const fileFields = [];
-  for (const field of endpoint.fields) {
+  for (const field of endpoint.fields ?? []) {
     if (field.hidden) {
       data.push(field.passthrough ?? field.defaultValue ?? null);
       continue;
     }
-    const value = values[field.key];
-    if (["image", "video", "audio", "file"].includes(field.type)) {
+    const value = values?.[field.key];
+    if (["image", "video", "audio", "file", "gallery"].includes(field.type)) {
       fileFields.push({ key: field.key, type: field.type });
       data.push(value && typeof value === "object" ? value : null);
       continue;
@@ -342,10 +342,11 @@ export function createRunner({
     return { ready: true, facts };
   }
 
-  async function uploadFile({ space, plan, file, token }) {
+  async function uploadFile({ space, plan, file, token, gallery = false }) {
+    const files = Array.isArray(file) ? file : [file];
     const form = new FormData();
-    form.append("files", file, file.name);
-    const attempts = [plan.uploadUrl, `${space.host}/upload`];
+    for (const item of files) form.append("files", item, item.name);
+    const attempts = [plan.uploadUrl, space.host + "/upload"];
     let lastError;
     for (const url of attempts) {
       try {
@@ -354,17 +355,23 @@ export function createRunner({
           headers: tokenHeaders(token, url, { privateSpace: space.private || space.sendToken }),
           body: form,
         });
-        if (!response.ok) throw tagError(new Error(`Upload failed (HTTP ${response.status})`), response.status);
+        if (!response.ok) throw tagError(new Error("Upload failed (HTTP " + response.status + ")"), response.status);
         const body = await response.json();
-        const path = Array.isArray(body) ? body[0] : body?.path ?? body?.files?.[0]?.path;
-        if (!path) throw tagError(new Error("The Space upload endpoint returned no file path."), 500);
-        return {
-          path,
-          url: /^https?:\/\//i.test(path) ? path : `${space.host}/file=${String(path).replace(/^\//, "")}`,
-          orig_name: file.name,
-          size: file.size,
-          mime_type: file.type || "application/octet-stream",
-        };
+        const paths = Array.isArray(body) ? body : (body?.files?.map((item) => item?.path ?? item) ?? [body?.path]);
+        const uploaded = files.map((item, index) => {
+          const path = paths[index];
+          if (!path) throw tagError(new Error("The Space upload endpoint returned no file path."), 500);
+          return {
+            path,
+            url: /^https?:\/\//i.test(path) ? path : space.host + "/file=" + String(path).replace(/^\//, ""),
+            orig_name: item.name,
+            size: item.size,
+            mime_type: item.type || "application/octet-stream",
+            meta: { _type: "gradio.FileData" },
+          };
+        });
+        if (gallery) return uploaded.map((image) => ({ image, caption: null }));
+        return uploaded[0];
       } catch (error) {
         lastError = error;
         if (error.status && ![404, 405].includes(error.status)) break;
@@ -387,7 +394,7 @@ export function createRunner({
       const values = { ...job.values };
       for (const key of job.files ?? []) {
         const file = files.get(key);
-        if (!file) {
+        if (!file || (Array.isArray(file) && file.length === 0)) {
           return { ok: false, kind: FAILURE.fatal, message: `File input "${key}" is no longer in memory. Clone the job and reattach the file.` };
         }
       }
@@ -395,7 +402,7 @@ export function createRunner({
       for (const field of plan.fileFields) {
         const file = files.get(field.key);
         if (!file) continue;
-        const uploaded = await uploadFile({ space, plan, file, token });
+        const uploaded = await uploadFile({ space, plan, file, token, gallery: field.type === "gallery" });
         const position = endpoint.fields.findIndex((item) => item.key === field.key);
         if (position >= 0) plan.data[position] = uploaded;
       }

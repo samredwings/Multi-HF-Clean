@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  exportWorkspace, makeSpace, persistableResult, recoverRunningJobs, sanitizeWorkspace,
-  serializeWorkspace, emptyWorkspace,
+  cleanEndpoint, exportWorkspace, makeSpace, persistableResult, recoverRunningJobs, sanitizeWorkspace,
+  serializeWorkspace, emptyWorkspace, workspaceStoragePayload, MAX_WORKSPACE_STORAGE_CHARS,
 } from "../src/lib/state.js";
 import { spaceRecord } from "./fixtures.js";
 
@@ -86,3 +86,45 @@ test("makeSpace refuses a host that is not a Space host", () => {
   assert.equal(space.private, false);
 });
 
+test("retry deadlines persist locally but are discarded at the workspace import boundary", () => {
+  const state = {
+    ...emptyWorkspace(),
+    spaces: [{ ...spaceRecord(), retryAfterAt: 5_000 }],
+  };
+  const persisted = serializeWorkspace(state);
+  assert.equal(persisted.spaces[0].retryAfterAt, 5_000);
+  const imported = sanitizeWorkspace(persisted);
+  assert.equal("retryAfterAt" in imported.spaces[0], false);
+});
+
+test("workspace storage payload rejects data beyond the localStorage safety budget", () => {
+  const state = {
+    ...emptyWorkspace(),
+    profiles: [{ id: "large", name: "Large", spaceId: "owner/space", values: { c1: "x".repeat(MAX_WORKSPACE_STORAGE_CHARS + 1) } }],
+  };
+  assert.throws(() => workspaceStoragePayload(state), /workspace is too large/i);
+});
+
+
+test("numeric Gradio dropdown choices survive Space normalization with their number types", () => {
+  const endpoint = cleanEndpoint({
+    apiName: "generate",
+    fields: [{
+      key: "c1", label: "Resolution", type: "select",
+      choices: [
+        { label: "512", value: 512 },
+        { label: "768", value: 768 },
+        { label: "Custom", value: "custom" },
+        { label: "Invalid", value: null },
+      ],
+      defaultValue: 768,
+    }],
+    outputs: [{ key: "o2", label: "Image", type: "image" }],
+  });
+  assert.deepEqual(endpoint.fields[0].choices, [
+    { label: "512", value: 512 },
+    { label: "768", value: 768 },
+    { label: "Custom", value: "custom" },
+  ]);
+  assert.equal(endpoint.fields[0].defaultValue, 768);
+});

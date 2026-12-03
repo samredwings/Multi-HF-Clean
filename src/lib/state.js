@@ -14,12 +14,13 @@ import { clampText, isFiniteNumber, isRecord, isSafeMediaUrl, safeId, stripEmoji
 export const WORKSPACE_VERSION = 2;
 export const STORAGE_KEY = "multi-hf.workspace.v2";
 export const MAX_INLINE_STORED = 32_000;
+export const MAX_WORKSPACE_STORAGE_CHARS = 2_000_000;
 
 export const JOB_STATUSES = new Set(["ready", "running", "done", "failed", "paused"]);
 export const RESULT_KINDS = new Set(["image", "video", "audio", "file", "text"]);
 const FIELD_TYPES = new Set([
   "text", "textarea", "number", "slider", "checkbox", "checkboxgroup",
-  "select", "radio", "image", "video", "audio", "file",
+  "select", "radio", "image", "video", "audio", "file", "gallery",
 ]);
 const TASKS = new Set(["image", "video", "audio", "other"]);
 const KEY_PATTERN = /^c\d+$/;
@@ -52,8 +53,11 @@ export function cleanEndpoint(raw) {
       max: isFiniteNumber(field.max) ? field.max : undefined,
       step: isFiniteNumber(field.step) ? field.step : undefined,
       choices: (Array.isArray(field.choices) ? field.choices : [])
-        .map((choice) => (isRecord(choice) && typeof choice.value === "string"
-          ? { label: clampText(choice.label, 120) || choice.value, value: clampText(choice.value, 400) }
+        .map((choice) => (isRecord(choice) && (typeof choice.value === "string" || isFiniteNumber(choice.value))
+          ? {
+            label: clampText(choice.label, 120) || String(choice.value),
+            value: typeof choice.value === "string" ? clampText(choice.value, 400) : choice.value,
+          }
           : null))
         .filter(Boolean),
       allowCustom: field.allowCustom === true,
@@ -325,3 +329,11 @@ export function exportWorkspace(state) {
   };
 }
 
+/** Build a bounded localStorage payload before asking the browser to persist it. */
+export function workspaceStoragePayload(state) {
+  const payload = JSON.stringify(serializeWorkspace(state));
+  if (payload.length > MAX_WORKSPACE_STORAGE_CHARS) {
+    throw new Error(`Workspace is too large to save locally (${payload.length.toLocaleString()} characters; limit ${MAX_WORKSPACE_STORAGE_CHARS.toLocaleString()}). Export the workspace and remove old results.`);
+  }
+  return payload;
+}

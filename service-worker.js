@@ -4,7 +4,7 @@ const CACHE = "multi-hf-__BUILD__";
 const CORE = [
   "./", "./index.html", "./src/app.js", "./src/styles.css",
   "./src/lib/util.js", "./src/lib/hosts.js", "./src/lib/protocol.js",
-  "./src/lib/state.js", "./src/lib/queue.js",
+  "./src/lib/state.js", "./src/lib/queue.js", "./src/lib/scheduler.js", "./src/lib/android-bridge.js",
   "./manifest.webmanifest", "./favicon.svg",
 ].map((path) => new URL(path, self.registration.scope).href);
 

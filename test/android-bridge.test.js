@@ -29,3 +29,17 @@ test("Android bridge safely reports unavailable in a browser", async () => {
   assert.equal((await client.saveBase64("a", "text/plain", "YQ==")).ok, false);
   assert.equal(client.getLastCrashReport(), "");
 });
+
+test("Android bridge times out when the native side never answers", { timeout: 100 }, async () => {
+  let callbackId = "";
+  const target = {
+    MultiHFAndroid: {
+      saveBase64(_name, _mime, _data, id) { callbackId = id; },
+    },
+  };
+  const client = createAndroidBridgeClient({ target, timeoutMs: 5 });
+  const result = await client.saveBase64("large.bin", "application/octet-stream", "AA==");
+  assert.equal(result.ok, false);
+  assert.match(result.message, /timed out/i);
+  target.MultiHFAndroidCallbacks.onSaveResult(callbackId, true, "late success");
+});

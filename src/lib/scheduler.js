@@ -1,3 +1,15 @@
+/** Restore unexpired per-Space retry deadlines from persisted Space records. */
+export function retryAfterFromSpaces(spaces, now = Date.now()) {
+  const retryAfter = new Map();
+  for (const space of spaces ?? []) {
+    const retryAt = space?.retryAfterAt;
+    if (typeof space?.id === "string" && space.id && Number.isFinite(retryAt) && retryAt > now) {
+      retryAfter.set(space.id, retryAt);
+    }
+  }
+  return retryAfter;
+}
+
 /**
  * Queue scheduling helpers kept pure so retry isolation and dispatch concurrency
  * can be tested without a browser, network, or Android bridge.

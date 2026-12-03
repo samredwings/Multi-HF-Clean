@@ -10,6 +10,7 @@ const required = [
   "index.html", "manifest.webmanifest", "favicon.svg", "service-worker.js",
   "src/app.js", "src/styles.css",
   "src/lib/util.js", "src/lib/hosts.js", "src/lib/protocol.js", "src/lib/state.js", "src/lib/queue.js",
+  "src/lib/scheduler.js", "src/lib/android-bridge.js",
 ];
 
 for (const rel of required) {
